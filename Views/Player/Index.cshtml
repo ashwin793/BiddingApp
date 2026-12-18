@@ -1,0 +1,16 @@
+@{
+    ViewData["Title"] = "Choose Category";
+}
+<h2>Select Category</h2>
+<form method="post" asp-action="Play" class="row g-3">
+    <div class="col-auto">
+        <select name="category" class="form-select">
+            <option selected>Grade A</option>
+            <option>Grade B</option>
+            <option>Grade C</option>
+        </select>
+    </div>
+    <div class="col-auto">
+        <button class="btn btn-primary">Start Bidding</button>
+    </div>
+</form>
