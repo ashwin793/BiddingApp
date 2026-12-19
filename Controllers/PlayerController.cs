@@ -1,64 +1,101 @@
-using Microsoft.AspNetCore.Mvc;
-using BiddingApp.Services;
+using System.Globalization;
 using BiddingApp.Models;
+using BiddingApp.Services;
+using Microsoft.AspNetCore.Mvc;
 
 namespace BiddingApp.Controllers
 {
     public class PlayerController : Controller
     {
         private readonly PlayerService _service;
+        private readonly ILogger<PlayerController> _logger;
+        private int? LastSoldId => TempData.Peek("LastSoldId") as int?;
 
-        public PlayerController(PlayerService service)
+        public PlayerController(PlayerService service, ILogger<PlayerController> logger)
         {
             _service = service;
+            _logger = logger;
         }
 
-        public IActionResult Index()
-        {
-            return View();
-        }
+        [HttpGet]
+        public IActionResult Index() => View();
 
-        [HttpPost]
-        public IActionResult Play(string category)
-        {
-            if(string.IsNullOrWhiteSpace(category)) return RedirectToAction("Index");
-            var player = _service.GetRandomPendingPlayer(category);
-            return View("Play", player);
-        }
+        [HttpGet]
+        public IActionResult Categories() => View();
 
-        [HttpPost]
-        public IActionResult Sold(int id, string team, decimal price, string category)
+        [AcceptVerbs("GET", "POST")]
+        public IActionResult Play(string? category, int? soldId)
         {
-            var playerList = _service.GetRandomPendingPlayer(category);
-            // Note: We fetched the player fresh to ensure existence; better approach is to load by id.
-            // For simplicity, we'll load all players and find by id.
-            var all = new ExcelService(this.HttpContext.RequestServices.GetService(typeof(Microsoft.AspNetCore.Hosting.IWebHostEnvironment)) as Microsoft.AspNetCore.Hosting.IWebHostEnvironment);
-           // var excel = new ExcelService(all is null ? null : all);
-            // Instead, we'll recreate a Player and update by id using PlayerService's ExcelService via reflection.
-            // Simpler: load players from PlayerService's excel indirectly by creating new ExcelService instance:
-            var env = (Microsoft.AspNetCore.Hosting.IWebHostEnvironment)HttpContext.RequestServices.GetService(typeof(Microsoft.AspNetCore.Hosting.IWebHostEnvironment));
-            var excelSvc = new ExcelService(env);
-            var players = excelSvc.LoadPlayers();
-            var p = players.FirstOrDefault(x => x.Id == id);
-            if(p == null) return RedirectToAction("Index");
-            p.Status = "Sold";
-            p.Team = team;
-            p.SoldPrice = price;
-            excelSvc.UpdatePlayer(p);
-            return RedirectToAction("Play", new { category });
+            try
+            {
+                return View(_service.GetPlayView(category, soldId: LastSoldId ?? soldId));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+            {
+                return WorkbookUnavailable(ex, category);
+            }
         }
 
         [HttpPost]
-        public IActionResult Unsold(int id, string category)
+        public IActionResult Sold(int id, string? category, string? team, string? price)
         {
-            var env = (Microsoft.AspNetCore.Hosting.IWebHostEnvironment)HttpContext.RequestServices.GetService(typeof(Microsoft.AspNetCore.Hosting.IWebHostEnvironment));
-            var excelSvc = new ExcelService(env);
-            var players = excelSvc.LoadPlayers();
-            var p = players.FirstOrDefault(x => x.Id == id);
-            if(p == null) return RedirectToAction("Index");
-            p.Status = "Unsold";
-            excelSvc.UpdatePlayer(p);
-            return RedirectToAction("Play", new { category });
+            const NumberStyles format = NumberStyles.AllowDecimalPoint | NumberStyles.AllowLeadingSign;
+            if (!decimal.TryParse(price, format, CultureInfo.InvariantCulture, out var amount) || amount < 0)
+                ModelState.AddModelError(nameof(price), "Enter zero or more points.");
+
+            return RecordResult(new BidResult(id, category, "Sold", team, amount));
+        }
+
+        [HttpPost]
+        public IActionResult Unsold(int id, string? category)
+        {
+            return RecordResult(new BidResult(id, category, "Unsold"));
+        }
+
+        private IActionResult RecordResult(BidResult result)
+        {
+            try
+            {
+                UpdateResult? outcome = ModelState.IsValid ? _service.TryUpdate(result) : null;
+                if (outcome == UpdateResult.Saved)
+                {
+                    int? soldId = result.Status == "Sold" ? result.Id : null;
+                    if (soldId.HasValue) TempData["LastSoldId"] = soldId.Value;
+                    return RedirectToAction(nameof(Play), new { category = result.CategoryFilter, soldId });
+                }
+
+                if (outcome != UpdateResult.NotPending)
+                {
+                    var view = _service.GetPlayView(result.CategoryFilter, pendingId: result.Id, soldId: LastSoldId);
+                    if (view.Player != null)
+                    {
+                        if (outcome == UpdateResult.UnknownTeam)
+                            ModelState.AddModelError("team", "Select a team from the list.");
+                        if (outcome == UpdateResult.InsufficientPoints)
+                        {
+                            var buyer = view.Teams.FirstOrDefault(t => t.Name == result.Team);
+                            ModelState.AddModelError("price", buyer == null
+                                ? "Check the team and its available points."
+                                : $"{buyer.Name} has {buyer.RemainingPoints:#,0.############################} points remaining.");
+                        }
+                        return View(nameof(Play), view);
+                    }
+                }
+
+                return View("PlayerUnavailable", result);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+            {
+                return WorkbookUnavailable(ex, result.CategoryFilter, result);
+            }
+        }
+
+        private IActionResult WorkbookUnavailable(Exception ex, string? category, BidResult? result = null)
+        {
+            _logger.LogWarning(ex, "Could not access Players.xlsx for {Category}", category ?? "all players");
+            ViewData["Category"] = category;
+            if (ex is InvalidDataException) ViewData["WorkbookIssue"] = ex.Message;
+            return View("WorkbookUnavailable", result);
         }
     }
 }

@@ -1,0 +1,16 @@
+@model AuctionProgress
+<section class="progress" aria-label="Auction progress across all grades">
+    <div class="progress-label">
+        Auction progress <strong>@Model.Completed / @Model.Total</strong>
+    </div>
+    <div class="progress-bar" aria-hidden="true">
+        <span style="flex: @Model.Sold"></span>
+        <span style="flex: @Model.Unsold"></span>
+        <span style="flex: @Model.Pending"></span>
+    </div>
+    <div class="progress-counts">
+        <b>@Model.Sold sold</b>
+        <b>@Model.Unsold unsold</b>
+        <b>@Model.Pending left</b>
+    </div>
+</section>

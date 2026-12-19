@@ -1,0 +1,146 @@
+/* Keep the projector toggle available while the event title fills the screen. */
+body:has(.welcome) .auction-header {
+    position: absolute;
+    top: 0;
+    right: 0;
+    background: none;
+    border: 0;
+}
+body:has(.welcome) .brand { display: none; }
+
+.welcome {
+    display: grid;
+    justify-items: center;
+    gap: 1.45em;
+    text-align: center;
+    font-size: min(1.9vw, 2.95vh);
+}
+.event-logos {
+    display: flex;
+    align-items: center;
+    gap: 1.6em;
+}
+.event-logos::before {
+    content: "";
+    width: 2px;
+    height: 6.5em;
+    background: linear-gradient(transparent, #ffde89, transparent);
+}
+.event-logo {
+    display: grid;
+    place-items: center;
+    width: 9.5em;
+    aspect-ratio: 1;
+    border: .15em solid #ffdc80;
+    border-radius: 50%;
+    overflow: hidden;
+    box-shadow: 0 0 0 .22em #081732, 0 0 0 .27em #d2ab5a, 0 .7em 1.4em #0006;
+}
+.event-logo.apl { order: -1; background: #121d39; }
+.event-logo.ssa { background: #fff; }
+.event-logo img { width: 100%; }
+/* The APL artwork has a wide navy margin. The SSA artwork fills its canvas. */
+.apl img { transform: scale(1.27); }
+.ssa img { width: 75%; }
+
+.welcome h1 {
+    font: bold 1em/1 var(--display);
+    text-transform: uppercase;
+    text-shadow: 0 .15em .3em #0005;
+}
+.welcome-intro {
+    display: flex;
+    align-items: center;
+    gap: .9em;
+    font-size: 1.4em;
+    letter-spacing: .23em;
+    color: #e1edff;
+}
+.welcome-intro::before, .welcome-intro::after {
+    content: "";
+    flex: 1;
+    height: .08em;
+    background: linear-gradient(90deg, transparent, var(--gold));
+}
+.welcome-intro::after { transform: scaleX(-1); }
+.welcome-title {
+    display: block;
+    margin-top: .12em;
+    font-size: 5.15em;
+    letter-spacing: .015em;
+    transform: skew(-8deg);
+    text-shadow: 0 .045em #173364, 0 .1em .18em #020d22aa;
+}
+.welcome-title strong { color: var(--gold); }
+
+.event-details {
+    display: flex;
+    align-items: center;
+    margin: 0;
+    padding: .9em 1.6em;
+    background: linear-gradient(90deg, #03122c88, #061736f5 30% 70%, #03122c88);
+    border-block: 1px solid #a1c3ff69;
+}
+.event-details > div { padding-inline: 1.6em; }
+.event-details > div + div { border-left: 1px solid #a1c3ff80; }
+.event-details dt {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: .5em;
+    color: var(--gold);
+    font-weight: 700;
+    font-size: .86em;
+    text-transform: uppercase;
+    letter-spacing: .12em;
+}
+.welcome svg {
+    width: 1.25em;
+    fill: none;
+    stroke: currentColor;
+    stroke-linejoin: round;
+    stroke-linecap: round;
+    stroke-width: 2;
+}
+.event-details dd {
+    margin: .24em 0 0;
+    font: 600 1.45em/1.15 var(--display);
+}
+.welcome-start {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: .9em;
+    padding: .76em 1.6em;
+    border-radius: .46em;
+    border: 1px solid #ffe8a2;
+    background: linear-gradient(#ffdf81, #ffc13e);
+    box-shadow: 0 .16em #ce8515, 0 .45em 1em #030c2080;
+    color: var(--ink);
+    font-weight: 700;
+    font-size: 1.16em;
+    text-decoration: none;
+}
+.welcome-start:hover { filter: brightness(1.1); }
+.welcome-start:active { transform: translateY(2px); }
+
+@media (orientation: portrait) {
+    .welcome {
+        font-size: min(3.6vw, 2.2vh);
+        padding-top: 2em;
+    }
+    .event-logo { width: 8.5em; }
+    .welcome-intro { font-size: 1.25em; }
+    .welcome-title { font-size: 3.85em; }
+    .event-details {
+        width: 100%;
+        flex-direction: column;
+        gap: 1.3em;
+        padding: 1.2em .5em;
+    }
+    .event-details > div { padding-inline: 0; }
+    .event-details > div + div { border: 0; }
+    .event-details dt { font-size: 1em; }
+    .event-details dd { font-size: 1.4em; text-wrap: balance; }
+    .welcome-start { font-size: 1.3em; }
+}

@@ -1,7 +1,4 @@
-using System;
-using System.Linq;
 using BiddingApp.Models;
-using System.Collections.Generic;
 
 namespace BiddingApp.Services
 {
@@ -14,23 +11,33 @@ namespace BiddingApp.Services
             _excel = excel;
         }
 
-        public Player? GetRandomPendingPlayer(string category)
+        public PlayViewModel GetPlayView(string? category, int? pendingId = null, int? soldId = null)
         {
-            var players = _excel.LoadPlayers()
-                .Where(x => string.Equals(x.Category, category, StringComparison.OrdinalIgnoreCase) && x.Status == "Pending")
-                .OrderBy(x => Guid.NewGuid())
-                .ToList();
+            var (players, teams) = _excel.LoadAuction();
+            var progress = new AuctionProgress(
+                teams.Sum(t => t.PlayersBought),
+                players.Count(p => p.Status == "Unsold"),
+                players.Count(p => p.Status == "Pending"));
 
-            return players.FirstOrDefault();
+            var pending = players.Where(p => p.IsPendingIn(category)).ToList();
+            var player = pendingId.HasValue
+                ? pending.FirstOrDefault(p => p.Id == pendingId)
+                : pending.Count == 0 ? null : pending[Random.Shared.Next(pending.Count)];
+
+            SaleSummary? lastSale = null;
+            if (soldId.HasValue)
+            {
+                var sold = players.FirstOrDefault(p => p.Id == soldId && p.Status == "Sold");
+                if (sold != null)
+                {
+                    var buyer = teams.Single(t => string.Equals(t.Name, sold.Team, StringComparison.OrdinalIgnoreCase));
+                    lastSale = new SaleSummary(sold.Name, sold.SoldPrice, buyer);
+                }
+            }
+
+            return new PlayViewModel(player, teams, progress, lastSale, category);
         }
 
-        public void Update(Player p) => _excel.UpdatePlayer(p);
-
-        // helper to check if any pending players left in category
-        public bool HasPending(string category)
-        {
-            return _excel.LoadPlayers()
-                .Any(x => string.Equals(x.Category, category, StringComparison.OrdinalIgnoreCase) && x.Status == "Pending");
-        }
+        public UpdateResult TryUpdate(BidResult result) => _excel.TryUpdatePlayer(result);
     }
 }

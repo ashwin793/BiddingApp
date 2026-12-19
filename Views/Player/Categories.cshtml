@@ -1,0 +1,19 @@
+@{
+    ViewData["Title"] = "Choose Category";
+}
+@section HeaderActions {
+    <a asp-action="Index">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7" /></svg>
+        Welcome
+    </a>
+}
+<form method="get" asp-action="Play" class="panel">
+    <h1 tabindex="-1"><label for="category">Select Category</label></h1>
+    <div asp-validation-summary="All" role="alert" tabindex="-1"></div>
+    <select name="category" id="category">
+        <option selected>Grade A</option>
+        <option>Grade B</option>
+        <option>Grade C</option>
+    </select>
+    <button class="primary" type="submit">Start Bidding <span aria-hidden="true">→</span></button>
+</form>

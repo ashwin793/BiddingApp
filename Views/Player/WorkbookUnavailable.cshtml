@@ -1,0 +1,44 @@
+@model BidResult?
+@{
+    ViewData["Title"] = "Workbook unavailable";
+    var category = ViewData["Category"] as string;
+    var filtered = !string.IsNullOrWhiteSpace(category);
+}
+<section class="panel">
+    <div role="alert">
+        <h1>Can't access Players.xlsx</h1>
+        @if (ViewData["WorkbookIssue"] is string issue)
+        {
+            <p>@issue Save and close the workbook, then try again.</p>
+        }
+        else
+        {
+            <p>Close the workbook if it's open in Excel, then try again. If the problem continues, check that the file exists and the app can read and write it.</p>
+        }
+        @if (Model != null)
+        {
+            <p>No result was saved for player @(Model.Id).</p>
+        }
+    </div>
+    @if (Model == null)
+    {
+        <a class="primary" asp-action="Play" asp-route-category="@category">Try again</a>
+    }
+    else
+    {
+        <form method="post" asp-action="@Model.Status">
+            <input type="hidden" name="id" value="@Model.Id" />
+            @if (filtered)
+            {
+                <input type="hidden" name="category" value="@category" />
+            }
+            @if (Model.Status == "Sold")
+            {
+                @Html.Hidden("team")
+                @Html.Hidden("price")
+            }
+            <button class="primary">Retry @Model.Status</button>
+        </form>
+    }
+    <a asp-action="@(filtered ? "Categories" : "Index")">@(filtered ? "Change Category" : "Welcome")</a>
+</section>
