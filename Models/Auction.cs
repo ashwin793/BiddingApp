@@ -1,7 +1,10 @@
 namespace BiddingApp.Models;
 
-public record Team(string Name, decimal TotalPoints, int PlayersBought = 0, decimal PointsSpent = 0)
+public record Team(string Name, decimal TotalPoints, int StartingPlayers, int MaxPurchases,
+    int PlayersBought = 0, decimal PointsSpent = 0)
 {
+    public long TotalPlayers => (long)StartingPlayers + PlayersBought;
+    public bool IsFull => PlayersBought >= MaxPurchases;
     public decimal RemainingPoints => TotalPoints - PointsSpent;
 
     public Team WithPurchase(decimal points) => this with
@@ -47,4 +50,4 @@ internal sealed class AuctionRound
         _players.FirstOrDefault(p => p.Id == bid.Id && p.UnsoldCount == bid.UnsoldCount);
 }
 
-public enum UpdateResult { Saved, NotPending, UnknownTeam, InsufficientPoints }
+public enum UpdateResult { Saved, NotPending, UnknownTeam, TeamFull, InsufficientPoints }

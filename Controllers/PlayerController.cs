@@ -71,6 +71,8 @@ namespace BiddingApp.Controllers
                     {
                         if (outcome == UpdateResult.UnknownTeam)
                             ModelState.AddModelError("team", "Select a team from the list.");
+                        if (outcome == UpdateResult.TeamFull)
+                            ModelState.AddModelError("team", $"{result.Team} is full. Choose another team.");
                         if (outcome == UpdateResult.InsufficientPoints)
                         {
                             var buyer = view.Teams.FirstOrDefault(t => t.Name == result.Team);

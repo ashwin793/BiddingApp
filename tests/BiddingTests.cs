@@ -382,6 +382,100 @@ public sealed class BiddingTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task TwelfthPurchaseFillsTheTeamAndBlocksEvenAFreeRebid()
+    {
+        SeedElevenPurchases();
+        var page = await Sell(Form("Team 1", "500"));
+        Assert.Contains("12 / 14", PageText(page));
+        AssertScoreboard(page, "Team 1", (1, "Team 1", 12, 8500m));
+        Assert.Matches(@"<option\b[^>]*\bdisabled\b[^>]*>\s*Team 1\b", page);
+        Assert.Matches(@"<option\b(?![^>]*\bdisabled\b)[^>]*>\s*Team 2\b", page);
+        AssertTeam(1, 12, 11500m, 8500m);
+        using (var package = new ExcelPackage(new FileInfo(Workbook)))
+        {
+            var teams = package.Workbook.Worksheets["Teams"].Cells;
+            Assert.Equal("StartingPlayers", teams["F1"].Text);
+            Assert.Equal("MaxPurchases", teams["G1"].Text);
+            Assert.Equal("TotalPlayers", teams["H1"].Text);
+            for (int row = 2; row <= 9; row++)
+            {
+                Assert.Equal(1, teams[row, 6].GetValue<int>());
+                Assert.Equal(12, teams[row, 7].GetValue<int>());
+                Assert.Equal(row == 2 ? 13 : 1, teams[row, 8].GetValue<int>());
+            }
+        }
+
+        await Submit("Unsold", Form(id: "2"));
+        var original = File.ReadAllBytes(Workbook);
+        using var rejected = await _client.PostAsync("/Player/Sold", Form("Team 1", "0", "2", unsoldCount: 1));
+        Assert.Equal(HttpStatusCode.OK, rejected.StatusCode);
+        var error = await rejected.Content.ReadAsStringAsync();
+        Assert.Contains("is full", error);
+        Assert.Equal("2", AssertDraw(error, unsoldCount: 1));
+        Assert.Equal(original, File.ReadAllBytes(Workbook));
+
+        var next = await Sell(Form("Team 2", "50", "2", unsoldCount: 1));
+        AssertScoreboard(next, "Team 2", (1, "Team 1", 12, 8500m), (2, "Team 2", 1, 950m));
+    }
+
+    [Fact]
+    public async Task SimultaneousSalesCannotTakeTheSameLastRosterSlot()
+    {
+        SeedElevenPurchases();
+        var requests = await Task.WhenAll(
+            _client.PostAsync("/Player/Sold", Form("Team 1", "500", "1")),
+            _client.PostAsync("/Player/Sold", Form("Team 1", "500", "2")));
+        Assert.Single(requests, r => r.StatusCode == HttpStatusCode.Redirect);
+        var rejected = Assert.Single(requests, r => r.StatusCode == HttpStatusCode.OK);
+        Assert.Contains("is full", await rejected.Content.ReadAsStringAsync());
+        AssertTeam(1, 12, 11500m, 8500m);
+        foreach (var response in requests) response.Dispose();
+    }
+
+    private void SeedElevenPurchases()
+    {
+        using var package = new ExcelPackage(new FileInfo(Workbook));
+        package.Workbook.Worksheets["Teams"].Cells["B2"].Value = 20000;
+        var players = package.Workbook.Worksheets["Players"].Cells;
+        for (int id = 4; id <= 14; id++)
+            players[id + 1, 1].LoadFromArrays(new object[][] { [id, $"Player {id}", "Grade B", "", "", "Sold", "Team 1", 1000] });
+        package.Save();
+    }
+
+    [Fact]
+    public async Task FullTeamsDoNotEndAnAuctionWithPlayersStillWaiting()
+    {
+        using (var package = new ExcelPackage(new FileInfo(Workbook)))
+        {
+            var teams = package.Workbook.Worksheets["Teams"].Cells;
+            var players = package.Workbook.Worksheets["Players"].Cells;
+            teams["F1"].Value = "StartingPlayers";
+            teams["G1"].Value = "MaxPurchases";
+            for (int team = 1; team <= 8; team++)
+            {
+                teams[team + 1, 6].Value = 1;
+                teams[team + 1, 7].Value = 1;
+                int id = team + 3;
+                players[id + 1, 1].LoadFromArrays(new object[][] { [id, $"Player {id}", "Grade B", "", "", "Sold", $"Team {team}", 100] });
+            }
+            package.Save();
+        }
+
+        var page = await _client.GetStringAsync("/Player/Play");
+        Assert.Contains("All teams are full", page);
+        Assert.DoesNotContain("Auction complete", page);
+        Assert.DoesNotContain(@"action=""/Player/Sold""", page);
+        Assert.DoesNotContain(@"action=""/Player/Unsold""", page);
+        var before = File.ReadAllBytes(Workbook);
+        foreach (var action in new[] { "Sold", "Unsold" })
+        {
+            using var rejected = await _client.PostAsync($"/Player/{action}", Form("Team 1", "0", category: null));
+            Assert.Contains("All teams are full", await rejected.Content.ReadAsStringAsync());
+        }
+        Assert.Equal(before, File.ReadAllBytes(Workbook));
+    }
+
+    [Fact]
     public async Task SimultaneousSalesCannotSpendTheSamePointsTwice()
     {
         var requests = await Task.WhenAll(
@@ -397,11 +491,16 @@ public sealed class BiddingTests : IAsyncLifetime
     [Theory]
     [InlineData("A3", "Team 1")]
     [InlineData("B3", "invalid")]
+    [InlineData("F3", "-1")]
+    [InlineData("G3", "2.5")]
     public async Task InvalidTeamConfigurationLeavesTheWorkbookUntouched(string cell, string value)
     {
         using (var package = new ExcelPackage(new FileInfo(Workbook)))
         {
-            package.Workbook.Worksheets["Teams"].Cells[cell].Value = value;
+            var teams = package.Workbook.Worksheets["Teams"].Cells;
+            teams["F1"].Value = "StartingPlayers";
+            teams["G1"].Value = "MaxPurchases";
+            teams[cell].Value = value;
             package.Save();
         }
         var original = File.ReadAllBytes(Workbook);
@@ -560,7 +659,7 @@ public sealed class BiddingTests : IAsyncLifetime
             Assert.Equal("td", rows[2][column].Name.LocalName);
             Assert.Contains("player-count", (string?)rows[1][column].Attribute("class") ?? "");
             Assert.Contains("remaining-points", (string?)rows[2][column].Attribute("class") ?? "");
-            Assert.Equal(count.ToString(), rows[1][column].Value.Trim());
+            Assert.Equal((count + 1).ToString(), rows[1][column].Value.Trim());
             Assert.Equal(remaining, decimal.Parse(rows[2][column].Value, CultureInfo.InvariantCulture));
         }
     }

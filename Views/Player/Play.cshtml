@@ -40,8 +40,18 @@
         <a class="primary" asp-action="@backAction">@backLabel</a>
     </section>
 }
+else if (Model.Teams.All(t => t.IsFull))
+{
+    <section class="panel">
+        <h1 tabindex="-1">All teams are full</h1>
+        <p>Players are still waiting. Check MaxPurchases on the Teams sheet, then save and close Excel.</p>
+        <partial name="_AuctionProgress" model="Model.Progress" />
+        <a class="primary" asp-action="Play" asp-route-category="@Model.CategoryFilter">Check again</a>
+    </section>
+}
 else
 {
+    var selectedTeam = Html.Value("team");
     var initials = string.Concat(player.Name.Split(' ', StringSplitOptions.RemoveEmptyEntries)
         .Take(2).Select(part => part[0]));
     <section class="stage" aria-labelledby="player-name">
@@ -72,7 +82,16 @@ else
             }
             <label>
                 Team
-                @Html.DropDownList("team", new SelectList(Model.Teams.Select(t => t.Name)), new { id = "Team", required = "required" })
+                <select id="Team" name="team" required>
+                    @if (ViewData.ModelState["team"]?.Errors.Count > 0)
+                    {
+                        <option value="" selected disabled>Choose team</option>
+                    }
+                    @foreach (var team in Model.Teams)
+                    {
+                        <option value="@team.Name" disabled="@team.IsFull" selected="@(!team.IsFull && team.Name == selectedTeam)">@(team.IsFull ? $"{team.Name} (Full)" : team.Name)</option>
+                    }
+                </select>
             </label>
             <label>
                 Points
@@ -120,10 +139,11 @@ else
         </thead>
         <tbody>
             <tr data-label="Players">
-                <th scope="row">Players</th>
+                <th scope="row" title="Team size including starting players">Players</th>
                 @foreach (var team in Model.Teams)
                 {
-                    <td data-team="@team.Name" class="player-count @Winner(team)">@team.PlayersBought</td>
+                    <td data-team="@team.Name" class="player-count @Winner(team) @(team.IsFull ? "full" : null)"
+                        title="@team.StartingPlayers starting, @team.PlayersBought of @team.MaxPurchases purchased">@team.TotalPlayers</td>
                 }
             </tr>
             <tr data-label="Pts left">

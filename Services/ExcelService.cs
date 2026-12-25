@@ -7,6 +7,8 @@ namespace BiddingApp.Services
     public class ExcelService
     {
         private const int TeamCount = 8;
+        private const int FirstExtraTeamColumn = 6;
+        private const int FirstExtraPlayerColumn = 9;
         private const string UnsoldCountHeader = "UnsoldCount";
         private readonly string _filePath;
         private readonly object _workbookLock = new();
@@ -60,12 +62,14 @@ namespace BiddingApp.Services
             if (player == null) return UpdateResult.NotPending;
             var row = rows.First(entry => entry.Player == player).Row;
 
-            // Recheck the balance against all grades inside the same lock as the save.
+            // Check both capacity and points across all grades inside the save lock.
             var teams = ReadTeams(teamsSheet, players);
+            if (teams.All(t => t.IsFull)) return UpdateResult.TeamFull;
             if (result.Status == "Sold")
             {
                 int index = Array.FindIndex(teams, t => t.Name == result.Team);
                 if (index < 0) return UpdateResult.UnknownTeam;
+                if (teams[index].IsFull) return UpdateResult.TeamFull;
                 if (result.SoldPrice > teams[index].RemainingPoints)
                     return UpdateResult.InsufficientPoints;
                 teams[index] = teams[index].WithPurchase(result.SoldPrice);
@@ -75,7 +79,7 @@ namespace BiddingApp.Services
                 if (player.UnsoldCount == int.MaxValue)
                     throw new InvalidDataException($"Check UnsoldCount in Players row {row}.");
 
-                var column = FindUnsoldCountColumn(sheet) ?? AddUnsoldCountColumn(sheet);
+                var column = GetOrAddColumn(sheet, FirstExtraPlayerColumn, UnsoldCountHeader);
                 sheet.Cells[row, column].Value = player.UnsoldCount + 1;
             }
 
@@ -100,6 +104,8 @@ namespace BiddingApp.Services
         {
             var teams = new Team[TeamCount];
             var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var starters = FindColumn(sheet, FirstExtraTeamColumn, nameof(Team.StartingPlayers));
+            var limit = FindColumn(sheet, FirstExtraTeamColumn, nameof(Team.MaxPurchases));
             for (int i = 0; i < TeamCount; i++)
             {
                 int row = i + 2;
@@ -111,10 +117,12 @@ namespace BiddingApp.Services
                     out var total) || total < 0)
                     throw new InvalidDataException($"Enter a non-negative number of points in Teams!B{row}.");
 
-                teams[i] = new Team(name, total);
+                teams[i] = new Team(name, total,
+                    ReadTeamSetting(sheet, row, starters, fallback: 1),
+                    ReadTeamSetting(sheet, row, limit, fallback: 12));
             }
 
-            // Columns C:E are a report. Only recorded sales determine spending.
+            // Starter slots never count as purchases, spending, or auction progress.
             foreach (var player in players.Where(p => p.Status == "Sold"))
             {
                 int index = Array.FindIndex(teams, t =>
@@ -128,37 +136,58 @@ namespace BiddingApp.Services
             return teams;
         }
 
+        private static int ReadTeamSetting(ExcelWorksheet sheet, int row, int? column, int fallback)
+        {
+            if (!column.HasValue) return fallback;
+            var cell = sheet.Cells[row, column.Value];
+            var text = Convert.ToString(cell.Value, CultureInfo.InvariantCulture);
+            if (string.IsNullOrWhiteSpace(text)) return fallback;
+            if (int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) && value >= 0)
+                return value;
+            throw new InvalidDataException($"Enter a non-negative whole number in Teams!{cell.Address}.");
+        }
+
         private static void WriteTeamTotals(ExcelWorksheet sheet, Team[] teams)
         {
+            int starters = GetOrAddColumn(sheet, FirstExtraTeamColumn, nameof(Team.StartingPlayers));
+            int limit = GetOrAddColumn(sheet, FirstExtraTeamColumn, nameof(Team.MaxPurchases));
+            int total = GetOrAddColumn(sheet, FirstExtraTeamColumn, nameof(Team.TotalPlayers));
             for (int i = 0; i < teams.Length; i++)
             {
                 int row = i + 2;
                 sheet.Cells[row, 3].Value = teams[i].PlayersBought;
                 sheet.Cells[row, 4].Value = teams[i].PointsSpent;
                 sheet.Cells[row, 5].Formula = $"B{row}-D{row}";
+                sheet.Cells[row, starters].Value ??= teams[i].StartingPlayers;
+                sheet.Cells[row, limit].Value ??= teams[i].MaxPurchases;
+                sheet.Cells[row, total].Formula = $"{sheet.Cells[row, starters].Address}+C{row}";
             }
-            // Keep balances current both in Excel after allocation edits and for readers of cached values.
+            // Keep report formulas current for Excel and readers of cached values.
             sheet.Cells[2, 5, teams.Length + 1, 5].Calculate();
+            sheet.Cells[2, total, teams.Length + 1, total].Calculate();
         }
 
-        private static int? FindUnsoldCountColumn(ExcelWorksheet sheet)
+        private static int? FindColumn(ExcelWorksheet sheet, int firstColumn, string header)
         {
             int lastColumn = sheet.Dimension?.End.Column ?? 0;
-            for (int column = 9; column <= lastColumn; column++)
+            for (int column = firstColumn; column <= lastColumn; column++)
             {
-                if (string.Equals(sheet.Cells[1, column].Text.Trim(), UnsoldCountHeader, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(sheet.Cells[1, column].Text.Trim(), header, StringComparison.OrdinalIgnoreCase))
                     return column;
             }
             return null;
         }
 
-        private static int AddUnsoldCountColumn(ExcelWorksheet sheet)
+        private static int GetOrAddColumn(ExcelWorksheet sheet, int firstColumn, string header)
         {
+            if (FindColumn(sheet, firstColumn, header) is int existing) return existing;
             // Keep any additional columns maintained by the organizer.
-            int column = Math.Max(8, sheet.Dimension.End.Column) + 1;
+            int column = Math.Max(firstColumn, sheet.Dimension.End.Column + 1);
             if (column > ExcelPackage.MaxColumns)
-                throw new InvalidDataException("Make room for an UnsoldCount column in Players.");
-            sheet.Cells[1, column].Value = UnsoldCountHeader;
+                throw new InvalidDataException($"Make room for a {header} column in {sheet.Name}.");
+            sheet.Cells[1, column].Value = header;
+            sheet.Cells[1, column].StyleID = sheet.Cells[1, 3].StyleID;
+            sheet.Column(column).Width = header.Length + 5;
             return column;
         }
 
@@ -176,7 +205,7 @@ namespace BiddingApp.Services
         private static IEnumerable<(int Row, Player Player)> ReadPlayers(ExcelWorksheet sheet)
         {
             int lastRow = sheet.Dimension?.End.Row ?? 0;
-            int? countColumn = FindUnsoldCountColumn(sheet);
+            int? countColumn = FindColumn(sheet, FirstExtraPlayerColumn, UnsoldCountHeader);
             for (int row = 2; row <= lastRow; row++)
             {
                 var id = sheet.Cells[row, 1].Value;
