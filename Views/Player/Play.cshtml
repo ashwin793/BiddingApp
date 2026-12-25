@@ -35,7 +35,7 @@
 {
     <section class="panel">
         <h1 tabindex="-1">@(filtered ? "Category complete" : "Auction complete")</h1>
-        <p>@(filtered ? "No more players are pending in this category." : "No more players are pending.")</p>
+        <p>@(filtered ? "All players in this category have been sold." : "All players have been sold.")</p>
         <partial name="_AuctionProgress" model="Model.Progress" />
         <a class="primary" asp-action="@backAction">@backLabel</a>
     </section>
@@ -65,6 +65,7 @@ else
 
         <form id="sale" class="sale-fields" method="post" asp-action="Sold">
             <input type="hidden" name="id" value="@player.Id" />
+            <input type="hidden" name="unsoldCount" value="@player.UnsoldCount" />
             @if (filtered)
             {
                 <input type="hidden" name="category" value="@Model.CategoryFilter" />
@@ -89,6 +90,7 @@ else
         </button>
         <form class="unsold-form" method="post" asp-action="Unsold">
             <input type="hidden" name="id" value="@player.Id" />
+            <input type="hidden" name="unsoldCount" value="@player.UnsoldCount" />
             @if (filtered)
             {
                 <input type="hidden" name="category" value="@Model.CategoryFilter" />

@@ -28,6 +28,7 @@
     {
         <form method="post" asp-action="@Model.Status">
             <input type="hidden" name="id" value="@Model.Id" />
+            <input type="hidden" name="unsoldCount" value="@Model.UnsoldCount" />
             @if (filtered)
             {
                 <input type="hidden" name="category" value="@category" />

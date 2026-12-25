@@ -37,19 +37,19 @@ namespace BiddingApp.Controllers
         }
 
         [HttpPost]
-        public IActionResult Sold(int id, string? category, string? team, string? price)
+        public IActionResult Sold(int id, string? category, string? team, string? price, int unsoldCount = 0)
         {
             const NumberStyles format = NumberStyles.AllowDecimalPoint | NumberStyles.AllowLeadingSign;
             if (!decimal.TryParse(price, format, CultureInfo.InvariantCulture, out var amount) || amount < 0)
                 ModelState.AddModelError(nameof(price), "Enter zero or more points.");
 
-            return RecordResult(new BidResult(id, category, "Sold", team, amount));
+            return RecordResult(new BidResult(id, category, "Sold", unsoldCount, team, amount));
         }
 
         [HttpPost]
-        public IActionResult Unsold(int id, string? category)
+        public IActionResult Unsold(int id, string? category, int unsoldCount = 0)
         {
-            return RecordResult(new BidResult(id, category, "Unsold"));
+            return RecordResult(new BidResult(id, category, "Unsold", unsoldCount));
         }
 
         private IActionResult RecordResult(BidResult result)
@@ -66,7 +66,7 @@ namespace BiddingApp.Controllers
 
                 if (outcome != UpdateResult.NotPending)
                 {
-                    var view = _service.GetPlayView(result.CategoryFilter, pendingId: result.Id, soldId: LastSoldId);
+                    var view = _service.GetPlayView(result.CategoryFilter, retry: result, soldId: LastSoldId);
                     if (view.Player != null)
                     {
                         if (outcome == UpdateResult.UnknownTeam)

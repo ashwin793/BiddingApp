@@ -90,18 +90,15 @@ public sealed class BiddingTests : IAsyncLifetime
     {
         var page = await _client.GetStringAsync("/Player/Play");
         var pending = new HashSet<string> { "1", "2", "3" };
+        string? unsold = null;
         foreach (var action in new[] { "Sold", "Unsold", "Sold" })
         {
             Assert.Matches(@"<a\b[^>]*\bhref=""/""", page);
             Assert.DoesNotContain(@"name=""category""", page);
-            Assert.Contains(@"action=""/Player/Sold""", page);
-            Assert.Contains(@"action=""/Player/Unsold""", page);
-            var ids = Regex.Matches(page, @"<input\b(?=[^>]*\bname=""id"")[^>]*\bvalue=""(\d+)""");
-            Assert.Equal(2, ids.Count);
-            var id = ids[0].Groups[1].Value;
-            Assert.Equal(id, ids[1].Groups[1].Value);
+            var id = AssertDraw(page, unsoldCount: 0);
             Assert.True(pending.Remove(id), $"Unexpected player or duplicate draw: {id}");
             Assert.Contains(id == "3" ? "Grade B" : "Grade A", page);
+            if (action == "Unsold") unsold = id;
 
             using var response = await _client.PostAsync($"/Player/{action}", action == "Sold"
                 ? Form("Team 8", "100", id, category: null)
@@ -113,12 +110,114 @@ public sealed class BiddingTests : IAsyncLifetime
             page = await _client.GetStringAsync(location);
         }
 
+        var retryId = AssertDraw(page, unsoldCount: 1);
+        Assert.Equal(unsold, retryId);
+        Assert.DoesNotContain(@"name=""category""", page);
+        AssertProgress(page, sold: 2, unsold: 1, toBid: 1);
+        AssertTeam(8, 2, 200m, 800m);
+        page = await Sell(Form("Team 8", "100", retryId, category: null, unsoldCount: 1));
         Assert.Contains("Auction complete", page);
         Assert.Matches(@"<a\b[^>]*\bhref=""/""", page);
-        AssertProgress(page, sold: 2, unsold: 1);
-        AssertTeam(8, 2, 200m, 800m);
+        AssertProgress(page, sold: 3, unsold: 0);
+        AssertTeam(8, 3, 300m, 700m);
         using var package = new ExcelPackage(new FileInfo(Workbook));
         Assert.Equal("Grade B", package.Workbook.Worksheets["Players"].Cells["C4"].Text);
+    }
+
+    [Fact]
+    public async Task EveryUnsoldPlayerGetsOneAttemptPerRound()
+    {
+        var page = await _client.GetStringAsync("/Player/Play");
+        for (int count = 0; count < 2; count++)
+        {
+            var remaining = new HashSet<string> { "1", "2", "3" };
+            while (remaining.Count > 0)
+            {
+                var id = AssertDraw(page, count);
+                Assert.True(remaining.Remove(id), $"Repeated player {id} in round {count + 1}");
+                page = await Submit("Unsold", Form(id: id, category: null, unsoldCount: count));
+                int? toBid = remaining.Count == 0 ? 3 : count == 0 ? null : remaining.Count;
+                AssertProgress(page, sold: 0, unsold: count == 0 ? 3 - remaining.Count : 3, toBid: toBid);
+            }
+        }
+        AssertDraw(page, unsoldCount: 2);
+        AssertScoreboard(page, winner: null);
+        using var package = new ExcelPackage(new FileInfo(Workbook));
+        var cells = package.Workbook.Worksheets["Players"].Cells;
+        Assert.Equal("UnsoldCount", cells["I1"].Text);
+        for (int row = 2; row <= 4; row++)
+        {
+            Assert.Equal("Unsold", cells[row, 6].Text);
+            Assert.Equal(2, cells[row, 9].GetValue<int>());
+        }
+    }
+
+    [Fact]
+    public async Task CannotBidOnAnUnsoldPlayerWhileOthersAreWaitingForTheirFirstTurn()
+    {
+        await Submit("Unsold", Form(id: "1", category: null));
+        var saved = File.ReadAllBytes(Workbook);
+        using var early = await _client.PostAsync("/Player/Sold",
+            Form("Team 3", "25", "1", category: null, unsoldCount: 1));
+        Assert.Contains("no longer pending", await early.Content.ReadAsStringAsync());
+        Assert.Equal(saved, File.ReadAllBytes(Workbook));
+        AssertTeam(3, 0, 0m, 1000m);
+    }
+
+    [Theory]
+    [InlineData("Skipped", 1, "Players!F4")]
+    [InlineData("Unsold", -1, "UnsoldCount")]
+    public async Task InvalidRoundDataCannotCauseFalseCompletion(string status, int count, string issue)
+    {
+        using (var package = new ExcelPackage(new FileInfo(Workbook)))
+        {
+            var cells = package.Workbook.Worksheets["Players"].Cells;
+            cells["F4"].Value = status;
+            cells["I1"].Value = "UnsoldCount";
+            cells["I4"].Value = count;
+            package.Save();
+        }
+        var original = File.ReadAllBytes(Workbook);
+        var page = await _client.GetStringAsync("/Player/Play?category=Grade%20B");
+        Assert.Contains(issue, page);
+        Assert.DoesNotContain("Category complete", page);
+        Assert.Equal(original, File.ReadAllBytes(Workbook));
+    }
+
+    [Fact]
+    public async Task LegacyUnsoldPlayerStartsAtRoundTwoAndStaleFormsCannotChangeRoundThree()
+    {
+        using (var package = new ExcelPackage(new FileInfo(Workbook)))
+        {
+            var cells = package.Workbook.Worksheets["Players"].Cells;
+            cells["F4"].Value = " unsold ";
+            cells["I1"].Value = "Notes";
+            cells["I4"].Value = "Keep this note";
+            package.Save();
+        }
+        const string grade = "Grade B";
+        var page = await _client.GetStringAsync("/Player/Play?category=Grade%20B");
+        Assert.Equal("3", AssertDraw(page, unsoldCount: 1));
+        page = await Submit("Unsold", Form(id: "3", category: grade, unsoldCount: 1));
+        Assert.Equal("3", AssertDraw(page, unsoldCount: 2));
+        AssertProgress(page, sold: 0, unsold: 1, toBid: 1);
+
+        var original = File.ReadAllBytes(Workbook);
+        foreach (var action in new[] { "Sold", "Unsold" })
+        {
+            using var stale = await _client.PostAsync($"/Player/{action}", Form("Team 2", "10", "3", grade, 1));
+            Assert.Contains("no longer pending", await stale.Content.ReadAsStringAsync());
+            Assert.Equal(original, File.ReadAllBytes(Workbook));
+        }
+        var complete = await Sell(Form("Team 2", "10", "3", grade, 2));
+        Assert.Contains("Category complete", complete);
+        AssertProgress(complete, sold: 1, unsold: 0);
+        using var saved = new ExcelPackage(new FileInfo(Workbook));
+        var players = saved.Workbook.Worksheets["Players"].Cells;
+        Assert.Equal("Sold", players["F4"].Text);
+        Assert.Equal("Notes", players["I1"].Text);
+        Assert.Equal("Keep this note", players["I4"].Text);
+        Assert.Equal("UnsoldCount", players["J1"].Text);
     }
 
     [Fact]
@@ -177,18 +276,29 @@ public sealed class BiddingTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task LastResultShowsCategoryComplete()
+    public async Task FilteredAuctionRetriesItsUnsoldPlayerBeforeShowingCategoryComplete()
     {
         using var sale = await _client.PostAsync("/Player/Sold", Form("Team 6", "125"));
         Assert.Equal(HttpStatusCode.Redirect, sale.StatusCode);
         using var last = await _client.PostAsync("/Player/Unsold", Form(id: "2"));
         Assert.Equal(HttpStatusCode.Redirect, last.StatusCode);
         var page = await _client.GetStringAsync(last.Headers.Location);
-        Assert.Contains("No more players", page);
-        AssertProgress(page, sold: 1, unsold: 1);
+        Assert.Equal("2", AssertDraw(page, unsoldCount: 1));
+        AssertProgress(page, sold: 1, unsold: 1, toBid: 1);
         AssertSummary(page, "First player", "Team 6", "125");
         AssertScoreboard(page, "Team 6", (6, "Team 6", 1, 875m));
         AssertTeam(6, 1, 125m, 875m);
+
+        using var invalid = await _client.PostAsync("/Player/Sold", Form("Team 6", "-1", "2", unsoldCount: 1));
+        var error = await invalid.Content.ReadAsStringAsync();
+        Assert.Contains("validation-summary-errors", error);
+        Assert.Equal("2", AssertDraw(error, unsoldCount: 1));
+        Assert.Contains(@"name=""category"" value=""Grade A""", error);
+
+        var complete = await Sell(Form("Team 6", "75", "2", unsoldCount: 1));
+        Assert.Contains("Category complete", complete);
+        AssertProgress(complete, sold: 2, unsold: 0);
+        AssertTeam(6, 2, 200m, 800m);
     }
 
     [Fact]
@@ -208,7 +318,7 @@ public sealed class BiddingTests : IAsyncLifetime
         AssertTeam(8, 1, 125.5m, 874.5m);
 
         var last = await Sell(Form("Team 8", "74.5", "3", "Grade B"));
-        Assert.Contains("No more players", last);
+        Assert.Contains("Category complete", last);
         AssertSummary(last, "Third player", "Team 8", "74.5");
         AssertProgress(last, sold: 2, unsold: 0);
         AssertScoreboard(last, "Team 8", (8, "Team 8", 2, 800m));
@@ -325,27 +435,35 @@ public sealed class BiddingTests : IAsyncLifetime
     }
 
     [Theory]
-    [InlineData("Grade A")]
-    [InlineData(null)]
-    public async Task LockedSaleKeepsDetailsAndOnlySavesAfterRetry(string? category)
+    [InlineData("Grade A", 0)]
+    [InlineData(null, 0)]
+    [InlineData("Grade A", 1)]
+    public async Task LockedSaleKeepsDetailsAndOnlySavesAfterRetry(string? category, int unsoldCount)
     {
+        if (unsoldCount == 1)
+        {
+            await Sell(Form("Team 2", "10", "2"));
+            await Submit("Unsold", Form());
+        }
+        FormUrlEncodedContent Sale() => Form("Team 4", "20.5", category: category, unsoldCount: unsoldCount);
         var original = File.ReadAllBytes(Workbook);
         // Windows can allow reads but deny replacement of an open file.
         var share = OperatingSystem.IsWindows() ? FileShare.Read : FileShare.None;
         using (File.Open(Workbook, FileMode.Open, FileAccess.Read, share))
         {
-            using var response = await _client.PostAsync("/Player/Sold", Form("Team 4", "20.5", category: category));
+            using var response = await _client.PostAsync("/Player/Sold", Sale());
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
             var page = await response.Content.ReadAsStringAsync();
             Assert.Contains("Retry Sold", page);
             Assert.Matches("name=\"team\"[^>]*value=\"Team 4\"", page);
             Assert.Matches("name=\"price\"[^>]*value=\"20.5\"", page);
+            if (unsoldCount > 0) Assert.Matches(@"name=""unsoldCount""[^>]*value=""1""", page);
             Assert.Equal(category != null, page.Contains(@"name=""category"""));
         }
         Assert.Equal(original, File.ReadAllBytes(Workbook));
         Assert.Empty(_root.GetFiles("*.tmp"));
 
-        using var retry = await _client.PostAsync("/Player/Sold", Form("Team 4", "20.5", category: category));
+        using var retry = await _client.PostAsync("/Player/Sold", Sale());
         Assert.True(retry.StatusCode == HttpStatusCode.Redirect, await retry.Content.ReadAsStringAsync());
         Assert.Equal(category != null, retry.Headers.Location!.OriginalString.Contains("category="));
         using var package = new ExcelPackage(new FileInfo(Workbook));
@@ -368,23 +486,41 @@ public sealed class BiddingTests : IAsyncLifetime
         Assert.Equal(sold, File.ReadAllBytes(Workbook));
     }
 
-    private async Task<string> Sell(FormUrlEncodedContent form)
+    private Task<string> Sell(FormUrlEncodedContent form) => Submit("Sold", form);
+
+    private async Task<string> Submit(string action, FormUrlEncodedContent form)
     {
-        using var sale = await _client.PostAsync("/Player/Sold", form);
-        Assert.True(sale.StatusCode == HttpStatusCode.Redirect, await sale.Content.ReadAsStringAsync());
-        return await _client.GetStringAsync(sale.Headers.Location);
+        using var result = await _client.PostAsync($"/Player/{action}", form);
+        Assert.True(result.StatusCode == HttpStatusCode.Redirect, await result.Content.ReadAsStringAsync());
+        return await _client.GetStringAsync(result.Headers.Location);
     }
 
     private static string PageText(string page) =>
         Regex.Replace(WebUtility.HtmlDecode(Regex.Replace(page, "<[^>]+>", " ")), @"\s+", " ");
 
-    private static void AssertProgress(string page, int sold, int unsold)
+    private static string AssertDraw(string page, int unsoldCount)
+    {
+        if (unsoldCount > 0) Assert.Contains($"Round {unsoldCount + 1}", PageText(page));
+        string PlayerId(string action)
+        {
+            var form = Regex.Match(page, $@"<form\b[^>]*action=""/Player/{action}""[^>]*>.*?</form>", RegexOptions.Singleline).Value;
+            Assert.Matches($@"<input\b(?=[^>]*name=""unsoldCount"")[^>]*value=""{unsoldCount}""", form);
+            var field = Regex.Match(form, @"<input\b(?=[^>]*name=""id"")[^>]*value=""(\d+)""");
+            Assert.True(field.Success);
+            return field.Groups[1].Value;
+        }
+        var id = PlayerId("Sold");
+        Assert.Equal(id, PlayerId("Unsold"));
+        return id;
+    }
+
+    private static void AssertProgress(string page, int sold, int unsold, int? toBid = null)
     {
         var text = PageText(page);
         Assert.Contains($"{sold} sold", text);
         Assert.Contains($"{unsold} unsold", text);
-        Assert.Contains($"{3 - sold - unsold} left", text);
-        Assert.Contains($"{sold + unsold} / 3", text);
+        Assert.Contains(toBid.HasValue ? $"{toBid} to bid" : $"{3 - sold - unsold} pending", text);
+        Assert.Contains($"{sold} / 3", text);
     }
 
     private static void AssertSummary(string page, string player, string team, string price)
@@ -438,12 +574,14 @@ public sealed class BiddingTests : IAsyncLifetime
         Assert.Equal(remaining, cells[number + 1, 5].GetValue<decimal>());
     }
 
-    private static FormUrlEncodedContent Form(string? team = null, string? price = null, string id = "1", string? category = "Grade A")
+    private static FormUrlEncodedContent Form(string? team = null, string? price = null, string id = "1",
+        string? category = "Grade A", int? unsoldCount = null)
     {
         var fields = new Dictionary<string, string> { ["id"] = id };
         if (category != null) fields["category"] = category;
         if (team != null) fields["team"] = team;
         if (price != null) fields["price"] = price;
+        if (unsoldCount.HasValue) fields["unsoldCount"] = unsoldCount.Value.ToString(CultureInfo.InvariantCulture);
         return new FormUrlEncodedContent(fields);
     }
 

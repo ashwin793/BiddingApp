@@ -7,6 +7,7 @@ namespace BiddingApp.Services
     public class ExcelService
     {
         private const int TeamCount = 8;
+        private const string UnsoldCountHeader = "UnsoldCount";
         private readonly string _filePath;
         private readonly object _workbookLock = new();
 
@@ -52,12 +53,15 @@ namespace BiddingApp.Services
             using var package = new ExcelPackage();
             var (sheet, teamsSheet) = LoadSheets(package);
             var rows = ReadPlayers(sheet).ToList();
-            var (row, player) = rows.FirstOrDefault(entry => entry.Player.Id == result.Id);
-            if (player == null || !player.IsPendingIn(result.CategoryFilter))
-                return UpdateResult.NotPending;
+            var players = rows.Select(entry => entry.Player);
+            // Recheck the round under the write lock. A delayed form for the same
+            // player must not submit a second result after a new round starts.
+            var player = new AuctionRound(players, result.CategoryFilter).Find(result);
+            if (player == null) return UpdateResult.NotPending;
+            var row = rows.First(entry => entry.Player == player).Row;
 
             // Recheck the balance against all grades inside the same lock as the save.
-            var teams = ReadTeams(teamsSheet, rows.Select(entry => entry.Player));
+            var teams = ReadTeams(teamsSheet, players);
             if (result.Status == "Sold")
             {
                 int index = Array.FindIndex(teams, t => t.Name == result.Team);
@@ -65,6 +69,14 @@ namespace BiddingApp.Services
                 if (result.SoldPrice > teams[index].RemainingPoints)
                     return UpdateResult.InsufficientPoints;
                 teams[index] = teams[index].WithPurchase(result.SoldPrice);
+            }
+            else if (result.Status == "Unsold")
+            {
+                if (player.UnsoldCount == int.MaxValue)
+                    throw new InvalidDataException($"Check UnsoldCount in Players row {row}.");
+
+                var column = FindUnsoldCountColumn(sheet) ?? AddUnsoldCountColumn(sheet);
+                sheet.Cells[row, column].Value = player.UnsoldCount + 1;
             }
 
             sheet.Cells[row, 6].Value = result.Status;
@@ -129,13 +141,53 @@ namespace BiddingApp.Services
             sheet.Cells[2, 5, teams.Length + 1, 5].Calculate();
         }
 
+        private static int? FindUnsoldCountColumn(ExcelWorksheet sheet)
+        {
+            int lastColumn = sheet.Dimension?.End.Column ?? 0;
+            for (int column = 9; column <= lastColumn; column++)
+            {
+                if (string.Equals(sheet.Cells[1, column].Text.Trim(), UnsoldCountHeader, StringComparison.OrdinalIgnoreCase))
+                    return column;
+            }
+            return null;
+        }
+
+        private static int AddUnsoldCountColumn(ExcelWorksheet sheet)
+        {
+            // Keep any additional columns maintained by the organizer.
+            int column = Math.Max(8, sheet.Dimension.End.Column) + 1;
+            if (column > ExcelPackage.MaxColumns)
+                throw new InvalidDataException("Make room for an UnsoldCount column in Players.");
+            sheet.Cells[1, column].Value = UnsoldCountHeader;
+            return column;
+        }
+
+        private static int ReadUnsoldCount(ExcelWorksheet sheet, int row, int? column)
+        {
+            // Older workbooks record the Unsold status without a round count.
+            var value = column.HasValue ? sheet.Cells[row, column.Value].Value : null;
+            var text = Convert.ToString(value, CultureInfo.InvariantCulture);
+            if (string.IsNullOrWhiteSpace(text)) return 1;
+            if (int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int count) && count > 0)
+                return count;
+            throw new InvalidDataException($"Enter a positive whole number for UnsoldCount in Players row {row}.");
+        }
+
         private static IEnumerable<(int Row, Player Player)> ReadPlayers(ExcelWorksheet sheet)
         {
             int lastRow = sheet.Dimension?.End.Row ?? 0;
+            int? countColumn = FindUnsoldCountColumn(sheet);
             for (int row = 2; row <= lastRow; row++)
             {
                 var id = sheet.Cells[row, 1].Value;
                 if (id == null) continue;
+                var status = sheet.Cells[row, 6].GetValue<string>()?.Trim().ToUpperInvariant() switch
+                {
+                    null or "" or "PENDING" => "Pending",
+                    "UNSOLD" => "Unsold",
+                    "SOLD" => "Sold",
+                    _ => throw new InvalidDataException($"Enter Pending, Sold or Unsold in Players!F{row}.")
+                };
                 yield return (row, new Player
                 {
                     Id = Convert.ToInt32(id),
@@ -143,7 +195,8 @@ namespace BiddingApp.Services
                     Category = sheet.Cells[row, 3].GetValue<string>() ?? string.Empty,
                     Skill = sheet.Cells[row, 4].GetValue<string>() ?? string.Empty,
                     ImagePath = sheet.Cells[row, 5].GetValue<string>() ?? string.Empty,
-                    Status = sheet.Cells[row, 6].GetValue<string>() ?? "Pending",
+                    Status = status,
+                    UnsoldCount = status == "Unsold" ? ReadUnsoldCount(sheet, row, countColumn) : 0,
                     Team = sheet.Cells[row, 7].GetValue<string>(),
                     SoldPrice = sheet.Cells[row, 8].GetValue<decimal>()
                 });
